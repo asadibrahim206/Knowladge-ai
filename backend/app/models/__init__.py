@@ -1,4 +1,3 @@
-
 from app.models.identity import (
     User,
     Organization,
