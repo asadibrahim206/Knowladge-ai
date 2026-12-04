@@ -85,3 +85,18 @@ The Compose file expects a root-level `.env` file. `.env.example` is a safe temp
 - Transient Gemini 429/5xx errors are retried with bounded exponential backoff. If Gemini remains unavailable after retries, the API returns a user-friendly error and the saved question remains in the conversation history.
 - The application uses Gemini for both document embeddings and answer generation. The embedding output is configured to 768 dimensions to match the pgvector column.
 - Scanned/image-only PDFs are not OCR processed in this version; they need selectable text to be indexed.
+
+
+## Gemini model fallback
+
+KnowledgeAI uses `GEMINI_MODEL` as its primary answer-generation model. If that model continues returning transient errors after bounded retries, the backend automatically tries `GEMINI_FALLBACK_MODEL` with the same Gemini API key. The default fallback is `gemini-3.5-flash-lite`. This is a model-level fallback within Gemini, not a second provider, and does not require another API key.
+
+Set these in your local `.env` file:
+
+```env
+LLM_PROVIDER=gemini
+GEMINI_MODEL=gemini-3.8-flash
+GEMINI_FALLBACK_MODEL=gemini-3.5-flash-lite
+```
+
+Do not commit `.env` or share API keys. The fallback is used for answer generation; document/question embeddings continue using the configured Gemini embedding model.

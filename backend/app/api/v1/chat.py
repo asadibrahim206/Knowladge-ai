@@ -249,9 +249,9 @@ async def send_message(
         raise HTTPException(
             status_code=502,
             detail=(
-                "Your question was saved, but the AI provider could not "
-                "complete the response. Gemini may be temporarily busy or "
-                "unavailable. Please try sending the question again in a moment."
+                "Your question was saved, but both configured Gemini models "
+                "could not complete the response. The AI provider may be "
+                "temporarily busy or unavailable. Please try again shortly."
             ),
         ) from exc
 

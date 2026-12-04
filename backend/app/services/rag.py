@@ -71,17 +71,42 @@ Remember:
 - If the documents do not answer the question, say that clearly.
 """
 
-    response = call_with_gemini_retry(
-        lambda: client.models.generate_content(
-            model=settings.gemini_model,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_INSTRUCTION,
-                temperature=0.2,
+    def generate_with_model(model_name: str):
+        # Gemini 3.x models use provider-managed reasoning defaults. Avoid
+        # sending legacy temperature controls that newer model families may reject.
+        return call_with_gemini_retry(
+            lambda: client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=SYSTEM_INSTRUCTION,
+                ),
             ),
-        ),
-        operation_name="Gemini answer generation",
-    )
+            operation_name=f"Gemini answer generation ({model_name})",
+        )
+
+    try:
+        response = generate_with_model(settings.gemini_model)
+    except Exception as primary_error:
+        fallback_model = settings.gemini_fallback_model.strip()
+        if not fallback_model or fallback_model == settings.gemini_model:
+            raise
+
+        import logging
+        logging.getLogger(__name__).warning(
+            "Primary Gemini model %s failed after retries; trying fallback model %s",
+            settings.gemini_model,
+            fallback_model,
+        )
+        try:
+            response = generate_with_model(fallback_model)
+        except Exception as fallback_error:
+            raise RuntimeError(
+                "Both the primary Gemini model "
+                f"'{settings.gemini_model}' and fallback model "
+                f"'{fallback_model}' failed. Primary error: {primary_error}; "
+                f"fallback error: {fallback_error}"
+            ) from fallback_error
 
     answer = response.text
 
@@ -96,7 +121,7 @@ async def generate_rag_answer(
     retrieved_chunks: list[dict],
 ) -> str:
     """
-    Generate an answer using Gemini and retrieved document context.
+    Generate an answer using Gemini, with a secondary Gemini model fallback.
     """
 
     if not retrieved_chunks:
