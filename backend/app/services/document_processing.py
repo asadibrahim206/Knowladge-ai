@@ -11,6 +11,7 @@ from pypdf import PdfReader
 from sqlalchemy import delete, select
 
 from app.core.config import settings
+from app.services.provider_retry import call_with_gemini_retry
 from app.db.session import AsyncSessionLocal
 from app.models.knowledge import Document, DocumentChunk
 
@@ -65,10 +66,13 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
     vectors: list[list[float]] = []
     # Keep requests small and predictable; Gemini returns 768 dimensions to match pgvector.
     for content in texts:
-        response = client.models.embed_content(
-            model=settings.embedding_model,
-            contents=content,
-            config=types.EmbedContentConfig(output_dimensionality=768),
+        response = call_with_gemini_retry(
+            lambda: client.models.embed_content(
+                model=settings.embedding_model,
+                contents=content,
+                config=types.EmbedContentConfig(output_dimensionality=768),
+            ),
+            operation_name="Gemini text embedding",
         )
         if not response.embeddings or not response.embeddings[0].values:
             raise RuntimeError("The embedding provider returned an empty vector")

@@ -19,7 +19,12 @@ import {
   Sparkles,
   UploadCloud,
   Trash2,
-  RefreshCw
+  RefreshCw,
+  MessageSquare,
+  Send,
+  PlusCircle,
+  ChevronRight,
+  AlertCircle
 } from "lucide-react";
 
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
@@ -53,7 +58,33 @@ type Doc = {
   created_at: string;
 };
 
-type Page = "overview" | "documents" | "knowledge-bases";
+type Conversation = {
+  id: string;
+  knowledge_base_id: string | null;
+  title: string;
+  created_at: string;
+};
+
+type Citation = {
+  reference: number;
+  document_id: string;
+  chunk_id: string;
+  filename: string;
+  chunk_index: number;
+  page_number?: number | null;
+  similarity: number;
+  excerpt: string;
+};
+
+type ChatMessage = {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  citations: Citation[];
+  created_at: string;
+};
+
+type Page = "overview" | "documents" | "knowledge-bases" | "assistant";
 
 export default function App() {
   const [token, setToken] = useState(localStorage.getItem("ka_access"));
@@ -82,6 +113,15 @@ export default function App() {
 
   // Controls sidebar navigation.
   const [activePage, setActivePage] = useState<Page>("overview");
+
+  // AI assistant / conversation state.
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [activeConversationId, setActiveConversationId] = useState("");
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [chatInput, setChatInput] = useState("");
+  const [chatLoading, setChatLoading] = useState(false);
+  const [chatSending, setChatSending] = useState(false);
+  const [chatError, setChatError] = useState("");
 
   const request = useCallback(async (path: string, options: RequestInit = {}) => {
     const headers = new Headers(options.headers);
@@ -164,6 +204,55 @@ export default function App() {
     loadDocuments().catch(err => setNotice(err.message));
   }, [loadDocuments]);
 
+  // Load conversations whenever the selected Knowledge Base changes.
+  useEffect(() => {
+    if (!token || !activeKb || activePage !== "assistant") return;
+
+    let cancelled = false;
+    setChatLoading(true);
+    setChatError("");
+    request(`/api/v1/conversations?knowledge_base_id=${activeKb}`)
+      .then((items: Conversation[]) => {
+        if (cancelled) return;
+        setConversations(items);
+        setActiveConversationId(current =>
+          items.some(item => item.id === current) ? current : items[0]?.id || ""
+        );
+        if (!items.length) setChatMessages([]);
+      })
+      .catch(err => {
+        if (!cancelled) setChatError(err instanceof Error ? err.message : "Could not load conversations.");
+      })
+      .finally(() => {
+        if (!cancelled) setChatLoading(false);
+      });
+
+    return () => { cancelled = true; };
+  }, [token, activeKb, activePage, request]);
+
+  // Load the selected conversation's message history.
+  useEffect(() => {
+    if (!token || !activeConversationId || activePage !== "assistant") {
+      if (!activeConversationId) setChatMessages([]);
+      return;
+    }
+
+    let cancelled = false;
+    setChatLoading(true);
+    request(`/api/v1/conversations/${activeConversationId}/messages`)
+      .then((items: ChatMessage[]) => {
+        if (!cancelled) setChatMessages(items);
+      })
+      .catch(err => {
+        if (!cancelled) setChatError(err instanceof Error ? err.message : "Could not load chat history.");
+      })
+      .finally(() => {
+        if (!cancelled) setChatLoading(false);
+      });
+
+    return () => { cancelled = true; };
+  }, [token, activeConversationId, activePage, request]);
+
   useEffect(() => {
     if (
       !activeKb ||
@@ -231,6 +320,10 @@ export default function App() {
     setOrgs([]);
     setKnowledgeBases([]);
     setDocuments([]);
+    setConversations([]);
+    setActiveConversationId("");
+    setChatMessages([]);
+    setChatInput("");
   }
 
   async function createKb(e: FormEvent) {
@@ -261,6 +354,88 @@ export default function App() {
           ? err.message
           : "Could not create knowledge base"
       );
+    }
+  }
+
+  async function startConversation() {
+    if (!activeKb) {
+      setChatError("Select a Knowledge Base before starting a conversation.");
+      return;
+    }
+
+    setChatError("");
+    setChatLoading(true);
+    try {
+      const created: Conversation = await request(
+        `/api/v1/knowledge-bases/${activeKb}/conversations`,
+        { method: "POST" }
+      );
+      setConversations(items => [created, ...items]);
+      setActiveConversationId(created.id);
+      setChatMessages([]);
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : "Could not create a conversation.");
+    } finally {
+      setChatLoading(false);
+    }
+  }
+
+  async function sendChatMessage(e: FormEvent) {
+    e.preventDefault();
+    const question = chatInput.trim();
+    if (!question || chatSending || !activeKb) return;
+
+    setChatSending(true);
+    setChatError("");
+    setChatInput("");
+    let conversationId = activeConversationId;
+
+    try {
+      if (!conversationId) {
+        const created: Conversation = await request(
+          `/api/v1/knowledge-bases/${activeKb}/conversations`,
+          { method: "POST" }
+        );
+        conversationId = created.id;
+        setConversations(items => [created, ...items]);
+        setActiveConversationId(created.id);
+      }
+
+      const result = await request(
+        `/api/v1/conversations/${conversationId}/messages`,
+        {
+          method: "POST",
+          body: JSON.stringify({ question, top_k: 5 })
+        }
+      );
+
+      setChatMessages(items => [
+        ...items,
+        result.user_message as ChatMessage,
+        result.assistant_message as ChatMessage
+      ]);
+      setConversations(items =>
+        items.map(item =>
+          item.id === conversationId
+            ? { ...item, title: item.title === "New conversation" ? question.slice(0, 80) : item.title }
+            : item
+        )
+      );
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : "The assistant could not answer. Please try again.");
+      // The API saves the user's question before calling Gemini. Reload history
+      // so a provider outage does not make the saved question disappear.
+      if (conversationId) {
+        try {
+          const history = await request(`/api/v1/conversations/${conversationId}/messages`);
+          setChatMessages(history);
+        } catch {
+          // Keep the original provider/API error visible.
+        }
+      }
+      setChatInput(question);
+    } finally {
+      setChatSending(false);
     }
   }
 
@@ -414,7 +589,8 @@ export default function App() {
   const pageTitles: Record<Page, string> = {
     overview: "Overview",
     documents: "Documents",
-    "knowledge-bases": "Knowledge bases"
+    "knowledge-bases": "Knowledge bases",
+    assistant: "AI Assistant"
   };
 
   return (
@@ -453,9 +629,11 @@ export default function App() {
           <BookOpen size={17} /> Knowledge bases
         </button>
 
-        <button className="nav-item" disabled title="Planned for Phase 3">
+        <button
+          className={`nav-item ${activePage === "assistant" ? "active" : ""}`}
+          onClick={() => setActivePage("assistant")}
+        >
           <Sparkles size={17} /> AI assistant
-          <span className="soon">PHASE 3</span>
         </button>
 
         <div className="sidebar-bottom">
@@ -885,6 +1063,177 @@ export default function App() {
               )}
             </section>
           </>
+        )}
+
+        {activePage === "assistant" && (
+          <section className="assistant-page">
+            <div className="assistant-heading">
+              <div>
+                <p className="eyebrow">RETRIEVAL-AUGMENTED GENERATION</p>
+                <h1>Ask your knowledge.</h1>
+                <p className="muted">
+                  Get answers grounded in your uploaded documents, with source references.
+                </p>
+              </div>
+              <div className="assistant-heading-icon"><Sparkles size={30} /></div>
+            </div>
+
+            <div className="assistant-toolbar panel">
+              <label>
+                Knowledge Base
+                <select
+                  value={activeKb}
+                  onChange={e => {
+                    setActiveKb(e.target.value);
+                    setActiveConversationId("");
+                    setConversations([]);
+                    setChatMessages([]);
+                    setChatError("");
+                  }}
+                >
+                  <option value="">Select a Knowledge Base</option>
+                  {knowledgeBases.map(kb => (
+                    <option key={kb.id} value={kb.id}>{kb.name}</option>
+                  ))}
+                </select>
+              </label>
+              <button className="secondary" onClick={startConversation} disabled={!activeKb || chatLoading || chatSending}>
+                <PlusCircle size={16} /> New chat
+              </button>
+            </div>
+
+            {chatError && (
+              <div className="chat-error"><AlertCircle size={17} /> <span>{chatError}</span></div>
+            )}
+
+            <div className="assistant-layout">
+              <aside className="conversation-panel">
+                <div className="conversation-panel-head">
+                  <strong>Conversations</strong>
+                  <span>{conversations.length}</span>
+                </div>
+                {conversations.map(conversation => (
+                  <button
+                    key={conversation.id}
+                    className={`conversation-item ${activeConversationId === conversation.id ? "selected" : ""}`}
+                    onClick={() => {
+                      setActiveConversationId(conversation.id);
+                      setChatError("");
+                    }}
+                  >
+                    <MessageSquare size={16} />
+                    <span>
+                      <strong>{conversation.title || "New conversation"}</strong>
+                      <small>{new Date(conversation.created_at).toLocaleDateString()}</small>
+                    </span>
+                    <ChevronRight size={15} />
+                  </button>
+                ))}
+                {!conversations.length && (
+                  <div className="conversation-empty">
+                    <MessageSquare size={22} />
+                    <p>No conversations yet.</p>
+                    <small>Start a new chat to ask questions.</small>
+                  </div>
+                )}
+              </aside>
+
+              <div className="chat-panel">
+                <div className="chat-topline">
+                  <div>
+                    <strong>{conversations.find(item => item.id === activeConversationId)?.title || "New conversation"}</strong>
+                    <span>Answers are generated from the selected Knowledge Base</span>
+                  </div>
+                  <span className="grounded-pill"><ShieldCheck size={13} /> GROUNDED</span>
+                </div>
+
+                <div className="chat-messages">
+                  {!activeKb ? (
+                    <div className="chat-welcome">
+                      <BookOpen size={34} />
+                      <h3>Select a Knowledge Base</h3>
+                      <p>Choose the documents you want KnowledgeAI to use when answering.</p>
+                    </div>
+                  ) : !chatMessages.length && !chatLoading ? (
+                    <div className="chat-welcome">
+                      <Sparkles size={34} />
+                      <h3>What would you like to know?</h3>
+                      <p>Ask a question about your uploaded documents. KnowledgeAI will retrieve relevant passages and cite its sources.</p>
+                      <button className="suggestion" onClick={() => setChatInput("Summarize the key points in my documents.")}>
+                        Summarize the key points in my documents <ChevronRight size={15} />
+                      </button>
+                      <button className="suggestion" onClick={() => setChatInput("What are the most important facts I should know?")}>
+                        What are the most important facts I should know? <ChevronRight size={15} />
+                      </button>
+                    </div>
+                  ) : (
+                    chatMessages.map(message => (
+                      <article className={`chat-message ${message.role}`} key={message.id}>
+                        <div className="message-avatar">
+                          {message.role === "assistant" ? <BrainCircuit size={17} /> : <span>{user?.full_name?.slice(0, 1).toUpperCase() || "U"}</span>}
+                        </div>
+                        <div className="message-body">
+                          <div className="message-meta">
+                            <strong>{message.role === "assistant" ? "KnowledgeAI" : "You"}</strong>
+                            <time>{new Date(message.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>
+                          </div>
+                          <div className="message-content">{message.content}</div>
+                          {message.role === "assistant" && message.citations?.length > 0 && (
+                            <div className="citation-list">
+                              <strong className="citation-heading">Sources used</strong>
+                              {message.citations.map(citation => (
+                                <details className="citation-card" key={citation.chunk_id}>
+                                  <summary>
+                                    <span className="citation-number">[{citation.reference}]</span>
+                                    <span className="citation-file">{citation.filename}</span>
+                                    <span className="citation-score">{Math.round(citation.similarity * 100)}% match</span>
+                                  </summary>
+                                  <p>{citation.excerpt}</p>
+                                  <small>
+                                    Chunk {citation.chunk_index + 1}
+                                    {citation.page_number ? ` · Page ${citation.page_number}` : ""}
+                                  </small>
+                                </details>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </article>
+                    ))
+                  )}
+                  {chatSending && (
+                    <div className="assistant-thinking">
+                      <span className="thinking-dot" /><span className="thinking-dot" /><span className="thinking-dot" />
+                      <span>Searching documents and preparing an answer…</span>
+                    </div>
+                  )}
+                  {chatLoading && !chatMessages.length && <div className="chat-loading">Loading conversation…</div>}
+                </div>
+
+                <form className="chat-composer" onSubmit={sendChatMessage}>
+                  <textarea
+                    value={chatInput}
+                    onChange={e => setChatInput(e.target.value)}
+                    placeholder={activeKb ? "Ask a question about your documents…" : "Select a Knowledge Base first"}
+                    disabled={!activeKb || chatSending}
+                    rows={2}
+                    onKeyDown={e => {
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        e.currentTarget.form?.requestSubmit();
+                      }
+                    }}
+                  />
+                  <div className="composer-bottom">
+                    <span>Enter to send · Shift + Enter for a new line</span>
+                    <button className="primary send-button" disabled={!activeKb || !chatInput.trim() || chatSending}>
+                      {chatSending ? "Thinking…" : "Send"} <Send size={15} />
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          </section>
         )}
 
         <footer>

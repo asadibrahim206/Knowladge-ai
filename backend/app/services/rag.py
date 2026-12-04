@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 
 from app.core.config import settings
+from app.services.provider_retry import call_with_gemini_retry
 
 
 SYSTEM_INSTRUCTION = """
@@ -70,13 +71,16 @@ Remember:
 - If the documents do not answer the question, say that clearly.
 """
 
-    response = client.models.generate_content(
-        model=settings.gemini_model,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            system_instruction=SYSTEM_INSTRUCTION,
-            temperature=0.2,
+    response = call_with_gemini_retry(
+        lambda: client.models.generate_content(
+            model=settings.gemini_model,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                system_instruction=SYSTEM_INSTRUCTION,
+                temperature=0.2,
+            ),
         ),
+        operation_name="Gemini answer generation",
     )
 
     answer = response.text
